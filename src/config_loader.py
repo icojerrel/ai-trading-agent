@@ -28,4 +28,11 @@ CONFIG = {
     # API server
     "api_host": _get_env("API_HOST", "0.0.0.0"),
     "api_port": _get_env("APP_PORT") or _get_env("API_PORT") or "3000",
+    "api_key": _get_env("API_KEY"),  # For securing /diary and /logs endpoints
+    # File paths
+    "diary_path": _get_env("DIARY_PATH", "diary.jsonl"),
+    "prompts_log_path": _get_env("PROMPTS_LOG_PATH", "prompts.log"),
+    "llm_requests_log_path": _get_env("LLM_REQUESTS_LOG_PATH", "llm_requests.log"),
+    # TAAPI caching
+    "taapi_cache_ttl": int(_get_env("TAAPI_CACHE_TTL", "60")),  # seconds
 }

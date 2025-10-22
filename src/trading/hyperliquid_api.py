@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import aiohttp
+from typing import Dict, Any, List, Optional
 from src.config_loader import CONFIG
 from hyperliquid.exchange import Exchange
 from hyperliquid.info import Info
@@ -33,6 +34,7 @@ class HyperliquidAPI:
     def _build_clients(self):
         self.info = Info(self.base_url)
         self.exchange = Exchange(self.wallet, self.base_url)
+        self._meta_cache = None
 
     def _reset_clients(self):
         try:
@@ -68,31 +70,58 @@ class HyperliquidAPI:
 
     def round_size(self, asset, amount):
         """Round amount to asset's szDecimals precision to avoid float_to_wire errors."""
-        meta = self._meta_cache[0] if hasattr(self, '_meta_cache') and self._meta_cache else None
-        if meta:
-            universe = meta.get("universe", [])
-            asset_info = next((u for u in universe if u.get("name") == asset), None)
-            if asset_info:
-                decimals = asset_info.get("szDecimals", 8)
-                return round(amount, decimals)
+        try:
+            if self._meta_cache and isinstance(self._meta_cache, list) and len(self._meta_cache) > 0:
+                meta = self._meta_cache[0]
+                universe = meta.get("universe", [])
+                asset_info = next((u for u in universe if u.get("name") == asset), None)
+                if asset_info:
+                    decimals = asset_info.get("szDecimals", 8)
+                    return round(amount, decimals)
+        except Exception as e:
+            logging.warning(f"Failed to get szDecimals for {asset}, using default: {e}")
         return round(amount, 8)
 
     async def place_buy_order(self, asset, amount, slippage=0.01):
+        if not asset or not isinstance(asset, str):
+            raise ValueError(f"Invalid asset: {asset}")
+        if amount <= 0:
+            raise ValueError(f"Amount must be positive, got: {amount}")
+        if slippage < 0 or slippage > 0.5:
+            raise ValueError(f"Slippage must be between 0 and 0.5, got: {slippage}")
         amount = self.round_size(asset, amount)
         return await self._retry(lambda: self.exchange.market_open(asset, True, amount, None, slippage))
 
     async def place_sell_order(self, asset, amount, slippage=0.01):
+        if not asset or not isinstance(asset, str):
+            raise ValueError(f"Invalid asset: {asset}")
+        if amount <= 0:
+            raise ValueError(f"Amount must be positive, got: {amount}")
+        if slippage < 0 or slippage > 0.5:
+            raise ValueError(f"Slippage must be between 0 and 0.5, got: {slippage}")
         amount = self.round_size(asset, amount)
         return await self._retry(lambda: self.exchange.market_open(asset, False, amount, None, slippage))
 
     async def place_take_profit(self, asset, is_buy, amount, tp_price):
         # TP as trigger order (market close at tp_price, reduce-only)
+        if not asset or not isinstance(asset, str):
+            raise ValueError(f"Invalid asset: {asset}")
+        if amount <= 0:
+            raise ValueError(f"Amount must be positive, got: {amount}")
+        if tp_price <= 0:
+            raise ValueError(f"TP price must be positive, got: {tp_price}")
         amount = self.round_size(asset, amount)
         order_type = {"trigger": {"triggerPx": tp_price, "isMarket": True, "tpsl": "tp"}}
         return await self._retry(lambda: self.exchange.order(asset, not is_buy, amount, tp_price, order_type, True))
 
     async def place_stop_loss(self, asset, is_buy, amount, sl_price):
         # SL as trigger order (market close at sl_price, reduce-only)
+        if not asset or not isinstance(asset, str):
+            raise ValueError(f"Invalid asset: {asset}")
+        if amount <= 0:
+            raise ValueError(f"Amount must be positive, got: {amount}")
+        if sl_price <= 0:
+            raise ValueError(f"SL price must be positive, got: {sl_price}")
         amount = self.round_size(asset, amount)
         order_type = {"trigger": {"triggerPx": sl_price, "isMarket": True, "tpsl": "sl"}}
         return await self._retry(lambda: self.exchange.order(asset, not is_buy, amount, sl_price, order_type, True))

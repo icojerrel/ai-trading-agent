@@ -3,19 +3,57 @@ import os
 import time
 import logging
 from src.config_loader import CONFIG
+from datetime import datetime, timedelta
 
 class TAAPIClient:
     def __init__(self):
         self.api_key = CONFIG["taapi_api_key"]
         self.base_url = "https://api.taapi.io/"
+        self.cache_ttl = CONFIG.get("taapi_cache_ttl", 60)  # Default 60 seconds
+        self._cache = {}  # {cache_key: {"data": response, "expires_at": timestamp}}
+
+    def _get_cache_key(self, url, params):
+        """Generate cache key from URL and params."""
+        # Exclude secret from cache key
+        cache_params = {k: v for k, v in params.items() if k != "secret"}
+        return f"{url}?{sorted(cache_params.items())}"
+
+    def _get_cached(self, cache_key):
+        """Get cached response if valid."""
+        if cache_key in self._cache:
+            cached = self._cache[cache_key]
+            if datetime.now() < cached["expires_at"]:
+                logging.debug(f"TAAPI cache hit: {cache_key}")
+                return cached["data"]
+            else:
+                # Expired, remove from cache
+                del self._cache[cache_key]
+        return None
+
+    def _set_cache(self, cache_key, data):
+        """Store response in cache."""
+        self._cache[cache_key] = {
+            "data": data,
+            "expires_at": datetime.now() + timedelta(seconds=self.cache_ttl)
+        }
 
     def _get_with_retry(self, url, params, retries=3, backoff=0.5):
-        """GET with exponential backoff retry."""
+        """GET with exponential backoff retry and caching."""
+        # Check cache first
+        cache_key = self._get_cache_key(url, params)
+        cached = self._get_cached(cache_key)
+        if cached is not None:
+            return cached
+
+        # Not in cache, make request
         for attempt in range(retries):
             try:
                 resp = requests.get(url, params=params, timeout=10)
                 resp.raise_for_status()
-                return resp.json()
+                data = resp.json()
+                # Cache successful response
+                self._set_cache(cache_key, data)
+                return data
             except requests.HTTPError as e:
                 if e.response.status_code >= 500 and attempt < retries - 1:
                     wait = backoff * (2 ** attempt)

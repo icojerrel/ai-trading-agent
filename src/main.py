@@ -43,6 +43,13 @@ def main():
 
     # Allow assets/interval via .env (CONFIG) if CLI not provided
     from src.config_loader import CONFIG
+
+    # Get configurable file paths
+    diary_path = CONFIG.get("diary_path", "diary.jsonl")
+    prompts_log_path = CONFIG.get("prompts_log_path", "prompts.log")
+    llm_requests_log_path = CONFIG.get("llm_requests_log_path", "llm_requests.log")
+    api_key = CONFIG.get("api_key")
+
     assets_env = CONFIG.get("assets")
     interval_env = CONFIG.get("interval")
     if (not args.assets or len(args.assets) == 0) and assets_env:
@@ -67,7 +74,6 @@ def main():
     trade_log = []  # For Sharpe: list of returns
     active_trades = []  # {'asset','is_long','amount','entry_price','tp_oid','sl_oid','exit_plan'}
     recent_events = deque(maxlen=200)
-    diary_path = "diary.jsonl"
     initial_account_value = None
     # Perp mid-price history sampled each loop (authoritative, avoids spot/perp basis mismatch)
     price_history = {}
@@ -303,7 +309,7 @@ def main():
                 f"## Instructions\nDecide actions for ALL assets: {', '.join(args.assets)}. Output a STRICT JSON array only.\n"
             )
             add_event(f"Combined prompt length: {len(context)} chars for {len(args.assets)} assets")
-            with open("prompts.log", "a") as f:
+            with open(prompts_log_path, "a") as f:
                 f.write(f"\n\n--- {datetime.now()} - ALL ASSETS ---\n{context}\n")
 
             def _is_failed_outputs(outs):
@@ -439,7 +445,27 @@ def main():
 
             await asyncio.sleep(get_interval_seconds(args.interval))
 
+    def check_auth(request):
+        """Check API key authentication if configured."""
+        if api_key:
+            auth_header = request.headers.get('Authorization')
+            query_key = request.query.get('api_key')
+            if auth_header:
+                # Support "Bearer <token>" format
+                if auth_header.startswith('Bearer '):
+                    provided_key = auth_header[7:]
+                else:
+                    provided_key = auth_header
+            elif query_key:
+                provided_key = query_key
+            else:
+                return False
+            return provided_key == api_key
+        return True  # No auth required if API_KEY not set
+
     async def handle_diary(request):
+        if not check_auth(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
         try:
             raw = request.query.get('raw')
             download = request.query.get('download')
@@ -464,8 +490,10 @@ def main():
             return web.json_response({"error": str(e)}, status=500)
 
     async def handle_logs(request):
+        if not check_auth(request):
+            return web.json_response({"error": "Unauthorized"}, status=401)
         try:
-            path = request.query.get('path', 'llm_requests.log')
+            path = request.query.get('path', llm_requests_log_path)
             download = request.query.get('download')
             limit_param = request.query.get('limit')
             if not os.path.exists(path):
@@ -482,7 +510,39 @@ def main():
         except Exception as e:
             return web.json_response({"error": str(e)}, status=500)
 
+    async def handle_health(request):
+        """Health check endpoint for monitoring."""
+        try:
+            # Check basic system health
+            health_status = {
+                "status": "healthy",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "uptime_minutes": (datetime.now(timezone.utc) - start_time).total_seconds() / 60,
+                "invocation_count": invocation_count,
+                "active_trades_count": len(active_trades),
+                "wallet_address": hyperliquid.wallet.address if hyperliquid else None
+            }
+
+            # Try to get account balance as liveness check
+            try:
+                state = await hyperliquid.get_user_state()
+                health_status["balance"] = state.get("balance")
+                health_status["positions_count"] = len(state.get("positions", []))
+            except Exception as e:
+                health_status["status"] = "degraded"
+                health_status["warning"] = f"Cannot fetch account state: {str(e)}"
+
+            status_code = 200 if health_status["status"] == "healthy" else 503
+            return web.json_response(health_status, status=status_code)
+        except Exception as e:
+            return web.json_response({
+                "status": "unhealthy",
+                "error": str(e),
+                "timestamp": datetime.now(timezone.utc).isoformat()
+            }, status=503)
+
     async def start_api(app):
+        app.router.add_get('/health', handle_health)
         app.router.add_get('/diary', handle_diary)
         app.router.add_get('/logs', handle_logs)
 

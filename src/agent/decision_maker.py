@@ -15,7 +15,7 @@ class TradingAgent:
         self.app_title = CONFIG.get("openrouter_app_title")
         self.taapi = TAAPIClient()
         # Fast/cheap sanitizer model to normalize outputs on parse failures
-        self.sanitize_model = CONFIG.get("sanitize_model") or "openai/gpt-5"
+        self.sanitize_model = CONFIG.get("sanitize_model") or "openai/gpt-4o-mini"
 
     def decide_trade(self, assets, context):
         """Decide for multiple assets in one call. Returns list of dicts."""
@@ -105,7 +105,8 @@ class TradingAgent:
         def _post(payload):
             # Log the full request payload for debugging
             logging.info(f"Sending request to OpenRouter (model: {payload.get('model')})")
-            with open("llm_requests.log", "a") as f:
+            llm_log_path = CONFIG.get("llm_requests_log_path", "llm_requests.log")
+            with open(llm_log_path, "a") as f:
                 f.write(f"\n\n=== {datetime.now()} ===\n")
                 f.write(f"Model: {payload.get('model')}\n")
                 f.write(f"Headers: {json.dumps({k: v for k, v in headers.items() if k != 'Authorization'})}\n")
@@ -114,7 +115,7 @@ class TradingAgent:
             logging.info(f"Received response from OpenRouter (status: {resp.status_code})")
             if resp.status_code != 200:
                 logging.error(f"OpenRouter error: {resp.status_code} - {resp.text}")
-                with open("llm_requests.log", "a") as f:
+                with open(llm_log_path, "a") as f:
                     f.write(f"ERROR Response: {resp.status_code} - {resp.text}\n")
             resp.raise_for_status()
             return resp.json()
