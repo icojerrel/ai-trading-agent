@@ -12,7 +12,7 @@ import time
 import logging
 
 class HyperliquidAPI:
-    def __init__(self):
+    def __init__(self, cache_ttl_seconds: int = 300):
         if "hyperliquid_private_key" in CONFIG and CONFIG["hyperliquid_private_key"]:
             self.wallet = Account.from_key(CONFIG["hyperliquid_private_key"])
         elif "mnemonic" in CONFIG and CONFIG["mnemonic"]:
@@ -28,6 +28,9 @@ class HyperliquidAPI:
             else:
                 base_url = constants.MAINNET_API_URL
         self.base_url = base_url
+        self.cache_ttl_seconds = cache_ttl_seconds
+        self._meta_cache = None
+        self._meta_cache_time = None
         self._build_clients()
 
     def _build_clients(self):
@@ -182,10 +185,21 @@ class HyperliquidAPI:
         return float(mids.get(asset, 0.0))
 
     async def get_meta_and_ctxs(self):
-        """Cache meta and asset contexts to avoid repeated calls."""
-        if not hasattr(self, '_meta_cache') or not self._meta_cache:
-            response = await self._retry(lambda: self.info.meta_and_asset_ctxs())
-            self._meta_cache = response
+        """Cache meta and asset contexts with TTL to avoid repeated calls."""
+        now = time.time()
+
+        # Check if cache is valid
+        if (self._meta_cache is not None and
+            self._meta_cache_time is not None and
+            (now - self._meta_cache_time) < self.cache_ttl_seconds):
+            return self._meta_cache
+
+        # Fetch fresh data
+        response = await self._retry(lambda: self.info.meta_and_asset_ctxs())
+        self._meta_cache = response
+        self._meta_cache_time = now
+        logging.debug(f"Metadata cache refreshed (TTL: {self.cache_ttl_seconds}s)")
+
         return self._meta_cache
 
     async def get_open_interest(self, asset):
